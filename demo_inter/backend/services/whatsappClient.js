@@ -275,23 +275,28 @@ async function startSession() {
           recordDiagnostic("yeniden_baslatma_gerekli", "Baileys pairing sonrasi beklenen davranis");
           clearReconnectTimer();
           startSession().catch((err) => console.error("[whatsapp] Pairing sonrasi yeniden baslatma basarisiz:", err));
-        } else if (statusCode === DisconnectReason.loggedOut || statusCode === DisconnectReason.badSession) {
+        } else if (statusCode === DisconnectReason.loggedOut) {
+          // Telefon/WhatsApp oturumu gercekten kapatti (401) — tek kesin "oturum gecersiz" durumu.
           setState({ status: "DISCONNECTED", lastError: "Oturum geçersiz kılındı, yeni QR gerekiyor." });
           wipeCorruptedSession(reasonText);
           consecutiveFailures = 0;
           scheduleReconnect("oturum gecersiz, temiz QR icin yeniden baslatiliyor");
-        } else if (statusCode === DisconnectReason.connectionReplaced) {
-          setState({ status: "CONFLICT", lastError: "Başka bir yerden oturum açıldı" });
-          scheduleReconnect(reasonText);
-        } else {
+        } else if (statusCode === DisconnectReason.badSession) {
+          // 500 bazen gecici de olabiliyor: sadece art arda 3 kez gelirse oturum sifirlanir.
           consecutiveFailures += 1;
           setState({ status: "DISCONNECTED_UNEXPECTED", lastError: reasonText });
-
           if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES_BEFORE_WIPE) {
             wipeCorruptedSession(reasonText);
             consecutiveFailures = 0;
           }
-
+          scheduleReconnect(reasonText);
+        } else if (statusCode === DisconnectReason.connectionReplaced) {
+          setState({ status: "CONFLICT", lastError: "Başka bir yerden oturum açıldı" });
+          scheduleReconnect(reasonText);
+        } else {
+          // 408/428/503 gibi gecici kopmalar (ag dalgalanmasi, QR suresi dolmasi vb.): oturum
+          // dosyalarina DOKUNULMAZ, sadece ayni oturumla yeniden denenir.
+          setState({ status: "DISCONNECTED_UNEXPECTED", lastError: reasonText });
           scheduleReconnect(reasonText);
         }
       }
