@@ -1,4 +1,5 @@
-const { getWhatsAppClient, getState } = require("./whatsappClient");
+const whatsappClientModule = require("./whatsappClient");
+const { getWhatsAppClient, getState } = whatsappClientModule;
 
 const TR_NUMBER_REGEX = /^90\d{10}$/;
 
@@ -69,6 +70,12 @@ async function sendTextMessage(toPhone, messageText) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const result = await sendWithTimeout(client, jid, messageText);
+      // Alici/telefon "tekrar gonder" isterse (Mesaj bekleniyor) Baileys icerigi buradan alir.
+      try {
+        whatsappClientModule.rememberSentMessage?.(result);
+      } catch (cacheErr) {
+        console.error("[whatsapp] Gonderilen mesaj onbellege alinamadi (yok sayildi):", cacheErr.message);
+      }
       console.log(`[whatsapp] Mesaj basariyla gonderildi -> ${jid}`);
       return { success: true, result };
     } catch (error) {

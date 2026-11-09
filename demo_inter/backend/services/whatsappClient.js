@@ -29,6 +29,37 @@ const DEFAULT_QUERY_TIMEOUT_MS = 90000;
 // Teshis gecmisinde en fazla bu kadar adim tutulur (bellek sisirmesin diye).
 const MAX_DIAGNOSTIC_HISTORY = 30;
 
+// Alici/telefon bir mesaji cozemeyip "tekrar gonder" (retry) istediginde Baileys icerigi
+// getMessage ile bizden ister. Gonderdigimiz son mesajlari BELLEKTE kisa sure tutariz:
+// en fazla SENT_CACHE_MAX adet ve SENT_CACHE_TTL_MS kadar sure — disk/veritabani kullanmaz,
+// bellekte de birkac yuz KB'i gecmez, sure dolunca kendiliginden silinir.
+const SENT_CACHE_MAX = 200;
+const SENT_CACHE_TTL_MS = 30 * 60 * 1000;
+const sentMessageCache = new Map(); // mesaj id -> { message, at }
+
+function pruneSentCache() {
+  const now = Date.now();
+  for (const [id, entry] of sentMessageCache) {
+    if (now - entry.at > SENT_CACHE_TTL_MS) sentMessageCache.delete(id);
+    else break; // Map ekleme sirasini korur: ilk taze kayitta durulabilir
+  }
+  while (sentMessageCache.size > SENT_CACHE_MAX) {
+    sentMessageCache.delete(sentMessageCache.keys().next().value);
+  }
+}
+
+function rememberSentMessage(result) {
+  const id = result?.key?.id;
+  if (!id || !result.message) return;
+  sentMessageCache.set(id, { message: result.message, at: Date.now() });
+  pruneSentCache();
+}
+
+async function getMessage(key) {
+  pruneSentCache();
+  return sentMessageCache.get(key?.id)?.message;
+}
+
 const stateEmitter = new EventEmitter();
 const logger = pino({ level: "silent" });
 
@@ -214,6 +245,7 @@ async function startSession() {
       logger,
       printQRInTerminal: false,
       syncFullHistory: false,
+      getMessage,
       // Yavas/yuksek gecikmeli VPS aglarinda varsayilan sureler yetersiz kalabiliyor.
       connectTimeoutMs: CONNECT_TIMEOUT_MS,
       defaultQueryTimeoutMs: DEFAULT_QUERY_TIMEOUT_MS,
@@ -377,6 +409,7 @@ function getWhatsAppClient() {
 module.exports = {
   initWhatsApp,
   getWhatsAppClient,
+  rememberSentMessage,
   getState,
   onStateChange,
   offStateChange,
