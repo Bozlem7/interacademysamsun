@@ -180,7 +180,8 @@ describe("geçmiş ay tahsilatı → Finans", () => {
     const branch = await createBranch("SettleFinanceBranch");
     const { user } = await createAdmin();
     const student = await studentWithDay(branch.id, 15);
-    const sep = await prisma.payment.create({ data: { studentId: student.id, periodYear: 2025, periodMonth: 9, dueDay: 15, dueDate: new Date(Date.UTC(2025, 8, 15)), amount: 3500 } });
+    // Dönem tutarı 5200: girilen tahsilat kalan borca eşit olduğu için dönem tek seferde kapanır.
+    const sep = await prisma.payment.create({ data: { studentId: student.id, periodYear: 2025, periodMonth: 9, dueDay: 15, dueDate: new Date(Date.UTC(2025, 8, 15)), amount: 5200 } });
 
     const before = await getFinanceSummary({});
     const t0 = Date.now();
@@ -210,7 +211,8 @@ describe("Geçmiş Ödeme Al (settle-historical-payments)", () => {
     const student = await studentWithDay(branch.id, 15);
     await prisma.student.update({ where: { id: student.id }, data: { fullName: "Hist Öğrenci" } });
     const sep = await prisma.payment.create({ data: { studentId: student.id, ...past(9) } });
-    const oct = await prisma.payment.create({ data: { studentId: student.id, ...past(10) } });
+    // İndirim artık dönem tutarı üzerinden yapılır ("Tutarı Değiştir"): Ekim'in toplamı 2000.
+    const oct = await prisma.payment.create({ data: { studentId: student.id, ...past(10), amount: 2000 } });
 
     const before = await getFinanceSummary({});
     const res = await settlePayments({
@@ -305,6 +307,9 @@ describe("birikmiş borç + toplu tahsilat", () => {
     const branch = await createBranch("SettleBranch");
     const { user } = await createAdmin();
     const { student, sep, oct } = await seedTwoUnpaid(branch.id);
+    // Ay bazlı farklı tutarlar dönem tutarı olarak tanımlanır; tahsilat kalan borca eşit olmalıdır.
+    await prisma.payment.update({ where: { id: sep.id }, data: { amount: 3000 } });
+    await prisma.payment.update({ where: { id: oct.id }, data: { amount: 4200 } });
 
     const res = await settlePayments({
       items: [{ paymentId: sep.id, amount: 3000 }, { paymentId: oct.id, amount: 4200 }],

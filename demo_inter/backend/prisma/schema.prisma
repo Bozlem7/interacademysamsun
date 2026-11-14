@@ -52,6 +52,10 @@ enum FinanceTransactionType {
 enum PaymentLogAction {
   PAID
   REVERTED
+  /// Ayı kapatmayan kısmi tahsilat (kalan borç > 0).
+  PARTIAL_PAID
+  /// Ödenmemiş ayın toplam tutarının yönetici tarafından değiştirilmesi (`previousAmount` → `amount`).
+  AMOUNT_CHANGED
 }
 
 enum PreRegStatus {
@@ -277,7 +281,11 @@ model Payment {
   periodMonth       Int           @map("period_month")
   dueDay            Int           @map("due_day")
   dueDate           DateTime      @map("due_date") @db.Date
+  /// Ayın TOPLAM tutarı. Ödeme alınırken ezilmez; yalnızca "Tutarı Değiştir" ile güncellenir.
   amount            Decimal       @default(3500.00) @db.Decimal(10, 2)
+  /// O ay için tahsil edilen toplam. Kalan = amount - paidAmount. "Kısmi ödendi" = odenmedi + paidAmount > 0.
+  /// DB'de CHECK (payments_paid_amount_range_chk): 0 <= paid_amount <= amount.
+  paidAmount        Decimal       @default(0) @map("paid_amount") @db.Decimal(10, 2)
   status            PaymentStatus @default(odenmedi)
   paidAt            DateTime?     @map("paid_at")
   confirmedBy       String?       @map("confirmed_by")
@@ -311,10 +319,9 @@ model FinanceTransaction {
   category        String?
   transactionDate DateTime               @default(now()) @map("transaction_date")
   studentId       String?                @map("student_id")
-  /// Bir Payment'tan türeyen aidat tahsilatı gelirlerini kaynağına bağlar. Aynı ödeme için
-  /// mükerrer AKTİF gelir kaydı, migration'daki kısmi unique index (`payment_id WHERE
-  /// is_deleted = false`) ile engellenir — "Geri Al" sonrası tekrar ödendi yapılabilmesi için
-  /// iptal edilmiş eski kayıt kalırken yenisi açılabilmeli. Prisma kısmi index'i modelleyemiyor.
+  /// Bir Payment'tan türeyen aidat tahsilatı gelirlerini kaynağına bağlar. Bir ayın birden fazla
+  /// AKTİF gelir kaydı olabilir (kısmi ödemeler); aktif kayıtların toplamı `Payment.paidAmount`'a
+  /// eşittir. Geri alınan tahsilat soft-delete edilir ve denetim izi olarak kalır.
   paymentId       String?                @map("payment_id")
   createdBy       String                 @map("created_by")
   createdAt       DateTime               @default(now()) @map("created_at")
@@ -358,6 +365,8 @@ model StudentPaymentLog {
   adminName  String           @map("admin_name")
   actionType PaymentLogAction @map("action_type")
   amount     Decimal          @db.Decimal(12, 2)
+  /// Yalnızca AMOUNT_CHANGED için: değişiklikten önceki toplam tutar (`amount` = yeni tutar).
+  previousAmount Decimal?     @db.Decimal(12, 2) @map("previous_amount")
   createdAt  DateTime         @default(now()) @map("created_at")
 
   student Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)

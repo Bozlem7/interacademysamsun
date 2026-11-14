@@ -29,8 +29,39 @@ interface Payment {
   periodMonth: number;
   periodYear: number;
   status: "odenmedi" | "odendi";
+  /** Dönemin toplam tutarı. */
   amount: string;
+  /** Tahsil edilen toplam (kısmi ödemeler dahil). */
+  paidAmount: string;
+  /** Kalan borç. */
+  remainingAmount: number;
   dueDate: string;
+}
+
+function isPartiallyPaid(p: Payment) {
+  return p.status === "odenmedi" && Number(p.paidAmount) > 0;
+}
+
+function tl(value: string | number) {
+  return `${Number(value).toLocaleString("tr-TR", { maximumFractionDigits: 2 })} TL`;
+}
+
+function PaymentStatusBadge({ p }: { p: Payment }) {
+  return (
+    <span className={`shrink-0 rounded-lg px-3 py-1 text-xs font-bold ${p.status === "odendi" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+      {p.status === "odendi" ? "Ödendi" : isPartiallyPaid(p) ? "Kısmi Ödendi" : "Ödenmedi"}
+    </span>
+  );
+}
+
+/** Kısmi ödenmiş dönemde toplam / ödenen / kalan dökümü. */
+function PartialBreakdown({ p }: { p: Payment }) {
+  if (!isPartiallyPaid(p)) return null;
+  return (
+    <div className="mt-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+      Toplam {tl(p.amount)} · Ödenen {tl(p.paidAmount)} · <span className="font-extrabold text-red-600 dark:text-red-400">Kalan {tl(p.remainingAmount)}</span>
+    </div>
+  );
 }
 interface AttendanceReportRow {
   date: string;
@@ -233,14 +264,9 @@ export function ParentDashboardPage() {
                   <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {MONTH_NAMES[currentPayment.periodMonth - 1]} {currentPayment.periodYear} · {currentPayment.amount} TL
                   </span>
-                  <span
-                    className={`rounded-lg px-3 py-1 text-xs font-bold ${
-                      currentPayment.status === "odendi" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
-                    }`}
-                  >
-                    {currentPayment.status === "odendi" ? "Ödendi" : "Ödenmedi"}
-                  </span>
+                  <PaymentStatusBadge p={currentPayment} />
                 </div>
+                <PartialBreakdown p={currentPayment} />
                 {overduePaymentsCount > 0 && (
                   <div className="mt-2 text-xs font-bold text-red-600 dark:text-red-400">{overduePaymentsCount} gecikmiş ödeme</div>
                 )}
@@ -305,13 +331,14 @@ export function ParentDashboardPage() {
       <DetailModal open={paymentsModalOpen} onClose={() => setPaymentsModalOpen(false)} title="Aidat Durumu" maxWidthClass="max-w-lg">
         <div className="flex flex-col gap-2">
           {payments.map((p) => (
-            <div key={p.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-surface2">
-              <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                {MONTH_NAMES[p.periodMonth - 1]} {p.periodYear} · {p.amount} TL
-              </span>
-              <span className={`rounded-lg px-3 py-1 text-xs font-bold ${p.status === "odendi" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
-                {p.status === "odendi" ? "Ödendi" : "Ödenmedi"}
-              </span>
+            <div key={p.id} className="rounded-xl bg-slate-50 px-4 py-3 dark:bg-surface2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  {MONTH_NAMES[p.periodMonth - 1]} {p.periodYear} · {p.amount} TL
+                </span>
+                <PaymentStatusBadge p={p} />
+              </div>
+              <PartialBreakdown p={p} />
             </div>
           ))}
           {payments.length === 0 && <p className="text-sm text-slate-400">Henüz ödeme kaydı bulunmuyor.</p>}

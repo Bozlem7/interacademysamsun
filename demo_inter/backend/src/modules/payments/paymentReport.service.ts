@@ -1,4 +1,5 @@
 import { PDFDocument, PDFFont, StandardFonts, rgb } from "pdf-lib";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { NotFoundError } from "../../common/errors/AppError";
 import { stripSeedTag } from "../../common/text/displayName";
@@ -17,9 +18,11 @@ const ROW_HEIGHT = 22;
 
 const COL = {
   period: MARGIN,
-  amount: MARGIN + 150,
-  status: MARGIN + 280,
-  date: MARGIN + 390,
+  amount: MARGIN + 105,
+  paid: MARGIN + 195,
+  remaining: MARGIN + 285,
+  status: MARGIN + 375,
+  date: MARGIN + 450,
 };
 
 const NAVY = rgb(0.004, 0.055, 0.502); // #010E80 — sitenin marka rengiyle tutarlı
@@ -28,6 +31,7 @@ const INK = rgb(0.06, 0.09, 0.16);
 const LIGHT_LINE = rgb(0.88, 0.9, 0.94);
 const GREEN = rgb(0.02, 0.5, 0.24);
 const RED = rgb(0.75, 0.11, 0.11);
+const AMBER = rgb(0.71, 0.33, 0.04);
 const WHITE = rgb(1, 1, 1);
 
 /**
@@ -92,9 +96,11 @@ export async function generatePaymentReportPdf(studentId: string): Promise<{ byt
   function drawTableHeader() {
     page.drawRectangle({ x: MARGIN, y: y - 6, width: CONTENT_RIGHT - MARGIN, height: ROW_HEIGHT - 2, color: NAVY });
     page.drawText("DONEM", { x: COL.period + 6, y, size: 9, font: bold, color: WHITE });
-    page.drawText("TUTAR", { x: COL.amount + 6, y, size: 9, font: bold, color: WHITE });
+    page.drawText("TOPLAM TUTAR", { x: COL.amount + 6, y, size: 9, font: bold, color: WHITE });
+    page.drawText("ODENEN", { x: COL.paid + 6, y, size: 9, font: bold, color: WHITE });
+    page.drawText("KALAN", { x: COL.remaining + 6, y, size: 9, font: bold, color: WHITE });
     page.drawText("DURUM", { x: COL.status + 6, y, size: 9, font: bold, color: WHITE });
-    page.drawText("ODEME / ONAY TARIHI", { x: COL.date + 6, y, size: 9, font: bold, color: WHITE });
+    page.drawText("ODEME TAR.", { x: COL.date + 6, y, size: 9, font: bold, color: WHITE });
     y -= ROW_HEIGHT;
   }
 
@@ -133,21 +139,27 @@ export async function generatePaymentReportPdf(studentId: string): Promise<{ byt
   // ---- Ödeme geçmişi tablosu ----
   drawTableHeader();
 
-  let totalPaid = 0;
-  let totalUnpaid = 0;
+  // Toplamlar Decimal ile biriktirilir (float yuvarlama hatası olmasın).
+  let totalPaid = new Prisma.Decimal(0);
+  let totalUnpaid = new Prisma.Decimal(0);
 
   for (const payment of student.payments) {
     newPageIfNeeded();
     const monthLabel = pdfSafe(`${TURKISH_MONTHS[payment.periodMonth - 1]} ${payment.periodYear}`);
-    const amountNum = Number(payment.amount);
     const isPaid = payment.status === "odendi";
-    if (isPaid) totalPaid += amountNum;
-    else totalUnpaid += amountNum;
+    // "Ödendi" dönem her zaman tamamı ödenmiş sayılır; ödenmemiş dönemde kısmi tahsilat düşülür.
+    const paid = isPaid ? payment.amount : payment.paidAmount;
+    const remaining = payment.amount.minus(paid);
+    const isPartial = !isPaid && paid.gt(0);
+    totalPaid = totalPaid.plus(paid);
+    totalUnpaid = totalUnpaid.plus(remaining);
 
-    line(monthLabel, COL.period + 6, 10, font, INK);
-    line(formatAmount(amountNum), COL.amount + 6, 10, font, INK);
-    line(isPaid ? "Odendi" : "Odenmedi", COL.status + 6, 10, bold, isPaid ? GREEN : RED);
-    line(isPaid && payment.paidAt ? formatTrDate(payment.paidAt) : payment.status === "odenmedi" ? "Bekliyor" : "-", COL.date + 6, 10, font, INK);
+    line(monthLabel, COL.period + 6, 9, font, INK);
+    line(formatAmount(payment.amount), COL.amount + 6, 9, font, INK);
+    line(formatAmount(paid), COL.paid + 6, 9, font, INK);
+    line(formatAmount(remaining), COL.remaining + 6, 9, font, remaining.gt(0) ? RED : INK);
+    line(isPaid ? "Odendi" : isPartial ? "Kismi Odendi" : "Odenmedi", COL.status + 6, 9, bold, isPaid ? GREEN : isPartial ? AMBER : RED);
+    line(isPaid && payment.paidAt ? formatTrDate(payment.paidAt) : payment.status === "odenmedi" ? "Bekliyor" : "-", COL.date + 6, 9, font, INK);
 
     y -= ROW_HEIGHT - 4;
     page.drawLine({ start: { x: MARGIN, y: y + 10 }, end: { x: CONTENT_RIGHT, y: y + 10 }, thickness: 0.5, color: LIGHT_LINE });
@@ -168,7 +180,7 @@ export async function generatePaymentReportPdf(studentId: string): Promise<{ byt
   rightAlign(formatAmount(totalPaid), CONTENT_RIGHT, 11, bold, GREEN);
   y -= 18;
   line("Kalan Borc:", MARGIN, 11, bold, SLATE);
-  rightAlign(formatAmount(totalUnpaid), CONTENT_RIGHT, 11, bold, totalUnpaid > 0 ? RED : SLATE);
+  rightAlign(formatAmount(totalUnpaid), CONTENT_RIGHT, 11, bold, totalUnpaid.gt(0) ? RED : SLATE);
   y -= 60;
 
   // ---- İmza / onay alanı ----

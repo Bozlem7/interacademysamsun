@@ -76,7 +76,8 @@ studentsRouter.get("/payment-logs", requireRole("yonetici"), async (req, res) =>
       page: Math.max(1, Number(page) || 1),
       pageSize: Math.min(100, Math.max(1, size)),
       search: search?.trim() || undefined,
-      actionType: action === "PAID" || action === "REVERTED" ? action : undefined,
+      actionType:
+        action === "PAID" || action === "REVERTED" || action === "PARTIAL_PAID" || action === "AMOUNT_CHANGED" ? action : undefined,
     })
   );
 });

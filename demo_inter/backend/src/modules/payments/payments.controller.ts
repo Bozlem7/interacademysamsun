@@ -75,6 +75,53 @@ paymentsRouter.post(
   }
 );
 
+const updateAmountSchema = z.object({ amount: z.number().positive() });
+
+// "Tutarı Değiştir": ödenmemiş dönemin toplam tutarını, dönemi "Ödendi" yapmadan günceller.
+paymentsRouter.patch(
+  "/:id/amount",
+  requireRole("yonetici"),
+  requirePaymentConfirmationAccess(),
+  validateBody(updateAmountSchema),
+  async (req, res) => {
+    res.json(
+      await service.updatePaymentAmount({
+        paymentId: req.params.id,
+        amount: req.body.amount,
+        branchId: req.auth!.branchId,
+        adminId: req.auth!.sub,
+        adminUsername: req.auth!.username,
+      })
+    );
+  }
+);
+
+// Bir dönemin tahsilat dökümü (kısmi ödemeler).
+paymentsRouter.get("/:id/collections", requireRole("yonetici"), async (req, res) => {
+  res.json(await service.listPaymentCollections({ paymentId: req.params.id, branchId: req.auth!.branchId }));
+});
+
+const revertCollectionSchema = z.object({ confirm: z.literal(true) });
+
+// Tek bir tahsilatı (kısmi ödemeyi) geri alır.
+paymentsRouter.post(
+  "/:id/collections/:transactionId/revert",
+  requireRole("yonetici"),
+  requirePaymentConfirmationAccess(),
+  validateBody(revertCollectionSchema),
+  async (req, res) => {
+    res.json(
+      await service.revertPaymentCollection({
+        paymentId: req.params.id,
+        transactionId: req.params.transactionId,
+        branchId: req.auth!.branchId,
+        adminId: req.auth!.sub,
+        adminUsername: req.auth!.username,
+      })
+    );
+  }
+);
+
 // 15/30 döngü devrinin manuel tetikleyicisi (günlük cron'un aynısı; idempotent).
 paymentsRouter.post("/run-rollover", requireRole("yonetici"), async (_req, res) => {
   res.json(await service.rolloverBillingCycle());

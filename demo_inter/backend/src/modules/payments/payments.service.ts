@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../common/errors/AppError";
 import { sendWhatsAppMessage } from "../../common/whatsapp/whatsapp.client";
@@ -13,6 +14,37 @@ function lastDayOfMonth(year: number, month: number): number {
 function computeDueDate(year: number, month: number, dueDay: number): Date {
   const day = Math.min(dueDay, lastDayOfMonth(year, month));
   return new Date(Date.UTC(year, month - 1, day));
+}
+
+type Money = Prisma.Decimal;
+
+/** payments.amount / paid_amount kolonları NUMERIC(10,2) — sığan en büyük değer. */
+const MAX_MONEY = new Prisma.Decimal("99999999.99");
+
+/**
+ * İstekten gelen tutarı Decimal'e çevirir ve doğrular (float aritmetiği yapılmaz).
+ * Boş/sayı olmayan, sıfır, negatif, 2'den fazla ondalıklı ve kolon sınırını aşan değerler reddedilir.
+ */
+function toMoney(value: unknown, label = "Ödeme tutarı"): Money {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new ValidationError(`${label} boş veya geçersiz`);
+  const money = new Prisma.Decimal(value);
+  if (money.lte(0)) throw new ValidationError(`${label} 0'dan büyük olmalıdır`);
+  if (money.decimalPlaces() > 2) throw new ValidationError(`${label} en fazla 2 ondalık basamak içerebilir`);
+  if (money.gt(MAX_MONEY)) throw new ValidationError(`${label} çok büyük`);
+  return money;
+}
+
+function formatMoney(value: Money): string {
+  return `${value.toNumber().toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL`;
+}
+
+/**
+ * Bir dönemin ödenen/kalan tutarı. "Ödendi" satırı her zaman tamamı ödenmiş sayılır — `paid_amount`
+ * doldurulmadan doğrudan "odendi" yazılmış kayıtlar (eski script/seed) da doğru görünür.
+ */
+function paidAndRemaining(p: { amount: Money; paidAmount: Money; status: string }) {
+  const paid = p.status === "odendi" ? p.amount : p.paidAmount;
+  return { paid, remaining: p.amount.minus(paid) };
 }
 
 async function getMonthlyFee(): Promise<number> {
@@ -205,8 +237,12 @@ export function listPayments(params: {
       return rows.map((p) => {
         const { tcNoEncrypted, tcNoHash, ...restStudent } = p.student;
         const balance = balances.get(p.studentId) ?? { unpaidMonths: [], pendingMonths: [], totalDueAmount: 0, isEarlyPaid: false };
+        const { paid, remaining } = paidAndRemaining(p);
         return {
           ...p,
+          // `amount` = dönemin toplam tutarı (değişmedi). Yeni alanlar: ödenen ve kalan.
+          paidAmount: paid,
+          remainingAmount: remaining.toNumber(),
           ...balance,
           student: {
             ...restStudent,
@@ -224,10 +260,21 @@ export function listPayments(params: {
  * sayılır (Ekim dönemi 15 Kasım'da); içinde bulunulan dönem yalnızca satır durumunda "Ödenmedi" görünür.
  * - unpaidMonths: dönemi bitmiş ve hâlâ ödenmemiş aylar (eskiden yeniye) — "Ödenmeyen Aylar" rozeti
  * - pendingMonths: güncel dönem dahil tüm "Ödenmedi" dönemler — "Ödendi" penceresindeki tahsilat listesi
- * - totalDueAmount: pendingMonths tutar toplamı
+ * - totalDueAmount: pendingMonths KALAN borç toplamı (kısmi ödemeler düşülmüş)
  * - isEarlyPaid: vadesi henüz gelmemiş bir dönem zaten "Ödendi" (peşin ödeme)
+ *
+ * Her ay için `amount` = toplam tutar, `paidAmount` = tahsil edilen, `remainingAmount` = kalan.
  */
-type BalanceMonth = { paymentId: string; month: number; year: number; label: string; amount: number; dueDate: Date };
+type BalanceMonth = {
+  paymentId: string;
+  month: number;
+  year: number;
+  label: string;
+  amount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  dueDate: Date;
+};
 
 async function getStudentBalances(studentIds: string[]) {
   const result = new Map<string, { unpaidMonths: BalanceMonth[]; pendingMonths: BalanceMonth[]; totalDueAmount: number; isEarlyPaid: boolean }>();
@@ -240,7 +287,7 @@ async function getStudentBalances(studentIds: string[]) {
     prisma.payment.findMany({
       where: { studentId: { in: studentIds }, status: "odenmedi" },
       orderBy: [{ periodYear: "asc" }, { periodMonth: "asc" }],
-      select: { id: true, studentId: true, periodMonth: true, periodYear: true, dueDay: true, amount: true, dueDate: true },
+      select: { id: true, studentId: true, periodMonth: true, periodYear: true, dueDay: true, amount: true, paidAmount: true, dueDate: true },
     }),
     prisma.payment.findMany({
       where: { studentId: { in: studentIds }, status: "odendi", dueDate: { gt: startOfToday } },
@@ -250,21 +297,26 @@ async function getStudentBalances(studentIds: string[]) {
   ]);
 
   for (const id of studentIds) result.set(id, { unpaidMonths: [], pendingMonths: [], totalDueAmount: 0, isEarlyPaid: false });
+  // Toplam Decimal ile biriktirilir, yalnızca JSON'a yazılırken sayıya çevrilir.
+  const totals = new Map<string, Money>();
   for (const u of unpaid) {
     const entry = result.get(u.studentId)!;
-    const amount = Number(u.amount);
+    const remaining = u.amount.minus(u.paidAmount);
     const item: BalanceMonth = {
       paymentId: u.id,
       month: u.periodMonth,
       year: u.periodYear,
       label: `${TURKISH_MONTHS[u.periodMonth - 1]} ${u.periodYear}`,
-      amount,
+      amount: u.amount.toNumber(),
+      paidAmount: u.paidAmount.toNumber(),
+      remainingAmount: remaining.toNumber(),
       dueDate: u.dueDate,
     };
     entry.pendingMonths.push(item);
-    entry.totalDueAmount += amount;
+    totals.set(u.studentId, (totals.get(u.studentId) ?? new Prisma.Decimal(0)).plus(remaining));
     if (startOfToday >= periodEndDate(u.periodYear, u.periodMonth, u.dueDay)) entry.unpaidMonths.push(item);
   }
+  for (const [studentId, total] of totals) result.get(studentId)!.totalDueAmount = total.toNumber();
   for (const e of earlyPaid) result.get(e.studentId)!.isEarlyPaid = true;
   return result;
 }
@@ -275,11 +327,11 @@ async function getStudentBalances(studentIds: string[]) {
  * `revertPayment` ("Geri Al") flow — the `trg_prevent_payment_downgrade` DB trigger blocks it
  * everywhere else as defense-in-depth.
  *
- * `paidAmount` lets the admin record a different amount than the period's nominal `amount`
- * (full payment, discount, custom installment) — defaults to the existing amount so older
- * callers that only send `{ confirm: true }` keep working unchanged. The payment update and the
- * resulting income ledger entry (`FinanceTransaction`) are written atomically: either both
- * succeed, or neither does.
+ * `paidAmount` is the amount collected now. It defaults to the period's remaining balance, so
+ * older callers that only send `{ confirm: true }` keep closing the period unchanged. A smaller
+ * amount is recorded as a partial payment (the period stays "odenmedi"); a larger amount than
+ * the remaining balance is rejected. The payment update and the resulting income ledger entry
+ * (`FinanceTransaction`) are written atomically: either both succeed, or neither does.
  */
 export async function markPaymentPaid(
   paymentId: string,
@@ -294,20 +346,28 @@ export async function markPaymentPaid(
   if (!payment) throw new NotFoundError("Ödeme kaydı bulunamadı");
   if (payment.status === "odendi") throw new ConflictError("Bu dönem zaten ödenmiş olarak işaretli");
 
-  const amount = paidAmount ?? Number(payment.amount);
-  if (!(amount > 0)) throw new ValidationError("Ödeme tutarı 0'dan büyük olmalıdır");
+  // Tutar verilmezse kalan borcun tamamı tahsil edilir (kilit altında yeniden hesaplanır).
+  const amount = paidAmount === undefined ? undefined : toMoney(paidAmount);
 
   return prisma.$transaction(async (tx) => {
     const adminName = await resolveAdminName(tx, confirmedByUserId, confirmedByUsername);
-    return applyPaid(tx, payment, amount, confirmedByUserId, adminName, `${payment.periodMonth}/${payment.periodYear} dönemi aidat tahsilatı`);
+    const { payment: updated } = await applyCollection(tx, {
+      paymentId: payment.id,
+      amount,
+      adminId: confirmedByUserId,
+      adminName,
+      description: `${payment.periodMonth}/${payment.periodYear} dönemi aidat tahsilatı`,
+    });
+    return updated;
   });
 }
 
 /**
- * Birden fazla dönemi (birikmiş borç) tek transaction'da "Ödendi" yapar: ya hepsi uygulanır ya hiçbiri.
- * Her dönem için yönetici tarafından girilen tutar kullanılır (öğrenciye özel fiyat/indirim olabilir);
- * her dönemin gelir kaydı ve logu kendi tutarıyla yazılır. Statü koşullu update, eşzamanlı çift
- * tıklamayı/isteği engeller.
+ * Birden fazla dönem (birikmiş borç) için tek transaction'da tahsilat girer: ya hepsi uygulanır ya hiçbiri.
+ * Her dönem için yöneticinin girdiği tutar o dönemin TAHSİLATIDIR: kalan borca eşitse dönem "Ödendi"
+ * olur, azsa kısmi ödeme olarak kaydedilir (dönem "Ödenmedi" kalır), fazlaysa işlem reddedilir.
+ * İndirim/zam için önce `updatePaymentAmount` ("Tutarı Değiştir") kullanılır. Her tahsilatın gelir
+ * kaydı ve logu kendi tutarıyla yazılır; satır kilidi eşzamanlı çift tıklamayı/isteği engeller.
  */
 export async function settlePayments(params: {
   items: { paymentId: string; amount: number; note?: string }[];
@@ -320,10 +380,9 @@ export async function settlePayments(params: {
 }) {
   if (!params.confirm) throw new ValidationError("Ödeme onayı için çift onay (confirm) gereklidir");
   if (params.items.length === 0) throw new ValidationError("En az bir dönem seçilmelidir");
-  const amounts = new Map(params.items.map((i) => [i.paymentId, i.amount]));
+  const amounts = new Map(params.items.map((i) => [i.paymentId, toMoney(i.amount)]));
   const notes = new Map(params.items.map((i) => [i.paymentId, i.note?.trim() || undefined]));
   if (amounts.size !== params.items.length) throw new ValidationError("Aynı dönem birden fazla kez gönderilemez");
-  if (params.items.some((i) => !(i.amount > 0))) throw new ValidationError("Ödeme tutarı 0'dan büyük olmalıdır");
   const ids = [...amounts.keys()];
 
   const payments = await prisma.payment.findMany({ where: { id: { in: ids } }, include: { student: true } });
@@ -346,44 +405,96 @@ export async function settlePayments(params: {
     const adminName = await resolveAdminName(tx, params.adminId, params.adminUsername);
     const ordered = [...payments].sort((a, b) => a.periodYear - b.periodYear || a.periodMonth - b.periodMonth);
     const results = [];
+    let collectedTotal = new Prisma.Decimal(0);
+    let fullyPaid = 0;
     for (const payment of ordered) {
       const note = notes.get(payment.id);
-      const suffix = note ? ` — Not: ${note}` : "";
       const description = params.historicalStudentId
-        ? `Geçmiş Ay Tahsilatı - ${stripSeedTag(payment.student.fullName)} (${TURKISH_MONTHS[payment.periodMonth - 1]} ${payment.periodYear})${suffix}`
-        : `${payment.periodMonth}/${payment.periodYear} dönemi aidat tahsilatı${suffix}`;
-      results.push(await applyPaid(tx, payment, amounts.get(payment.id)!, params.adminId, adminName, description));
+        ? `Geçmiş Ay Tahsilatı - ${stripSeedTag(payment.student.fullName)} (${TURKISH_MONTHS[payment.periodMonth - 1]} ${payment.periodYear})`
+        : `${payment.periodMonth}/${payment.periodYear} dönemi aidat tahsilatı`;
+      const applied = await applyCollection(tx, {
+        paymentId: payment.id,
+        amount: amounts.get(payment.id)!,
+        adminId: params.adminId,
+        adminName,
+        description,
+        descriptionSuffix: note ? ` — Not: ${note}` : "",
+        periodLabel: `${TURKISH_MONTHS[payment.periodMonth - 1]} ${payment.periodYear}`,
+      });
+      results.push(applied.payment);
+      collectedTotal = collectedTotal.plus(applied.collected);
+      if (applied.closed) fullyPaid++;
     }
-    return { settled: results.length, totalAmount: results.reduce((s, r) => s + Number(r.amount), 0), payments: results };
+    // `settled` = tahsilat girilen dönem sayısı, `totalAmount` = bu işlemde tahsil edilen toplam
+    // (mevcut alanlar). Yeni: `fullyPaid` = bu işlemle "Ödendi"ye geçen dönem sayısı.
+    return { settled: results.length, fullyPaid, totalAmount: collectedTotal.toNumber(), payments: results };
   });
 }
 
-/** Tek dönemi "Ödendi" yapar + gelir kaydı + log yazar. Çağıran transaction içinde olmalıdır. */
-async function applyPaid(
+type TxClient = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/** Dönem satırını transaction sonuna kadar kilitler: aynı döneme eşzamanlı tahsilat/tutar değişikliği sıraya girer. */
+async function lockPayment(tx: TxClient, paymentId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "payments" WHERE "id" = ${paymentId} FOR UPDATE`;
+  const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+  if (!payment) throw new NotFoundError("Ödeme kaydı bulunamadı");
+  return payment;
+}
+
+/**
+ * Bir döneme tahsilat girer: `paidAmount` artar, gelir kaydı + log yazılır; ödenen toplam dönemin
+ * toplam tutarına ulaştıysa dönem "Ödendi" olur. Dönemin toplam tutarı (`amount`) DEĞİŞMEZ.
+ * Çağıran transaction içinde olmalıdır. `amount` verilmezse kalan borcun tamamı tahsil edilir.
+ */
+async function applyCollection(
   tx: TxClient,
-  payment: { id: string; studentId: string; periodMonth: number; periodYear: number },
-  amount: number,
-  adminId: string,
-  adminName: string,
-  description: string
+  params: {
+    paymentId: string;
+    amount?: Money;
+    adminId: string;
+    adminName: string;
+    description: string;
+    descriptionSuffix?: string;
+    periodLabel?: string;
+  }
 ) {
-  // Statü koşullu update: eşzamanlı iki istekten yalnızca biri geçer.
-  const { count } = await tx.payment.updateMany({
-    where: { id: payment.id, status: "odenmedi" },
-    data: { status: "odendi", paidAt: new Date(), confirmedBy: adminId, amount },
+  const payment = await lockPayment(tx, params.paymentId);
+  if (payment.status === "odendi") throw new ConflictError("Bu dönem zaten ödenmiş olarak işaretli");
+
+  const remaining = payment.amount.minus(payment.paidAmount);
+  const collected = params.amount ?? remaining;
+  const prefix = params.periodLabel ? `${params.periodLabel}: ` : "";
+  if (collected.lte(0)) throw new ValidationError(`${prefix}Ödeme tutarı 0'dan büyük olmalıdır`);
+  if (collected.gt(remaining)) {
+    throw new ValidationError(
+      `${prefix}Girilen tutar (${formatMoney(collected)}) kalan borçtan (${formatMoney(remaining)}) fazla olamaz. ` +
+        `Dönem tutarı farklıysa önce "Tutarı Değiştir" ile güncelleyin.`
+    );
+  }
+
+  const newPaid = payment.paidAmount.plus(collected);
+  const closed = newPaid.eq(payment.amount);
+  // Tek seferde tamamı ödenen dönemin açıklaması eskisiyle aynıdır; diğer her tahsilat etiketlenir.
+  const partialTag = closed && payment.paidAmount.eq(0) ? "" : " (kısmi ödeme)";
+
+  const updated = await tx.payment.update({
+    where: { id: payment.id },
+    data: {
+      paidAmount: newPaid,
+      ...(closed ? { status: "odendi" as const, paidAt: new Date(), confirmedBy: params.adminId } : {}),
+    },
   });
-  if (count === 0) throw new ConflictError("Bu dönem zaten ödenmiş olarak işaretli");
 
   await tx.financeTransaction.create({
     data: {
       type: "gelir",
       // İşlem tarihi (transactionDate) varsayılan olarak "şimdi"dir: geçmiş bir dönemin tahsilatı da
-      // bugünün tarihiyle Finans/Net Kasa'ya yazılır.
-      description,
-      amount,
+      // bugünün tarihiyle Finans/Net Kasa'ya yazılır. Her kısmi ödeme ayrı bir gelir satırıdır.
+      description: `${params.description}${partialTag}${params.descriptionSuffix ?? ""}`,
+      amount: collected,
       studentId: payment.studentId,
       paymentId: payment.id,
-      createdBy: adminId,
+      createdBy: params.adminId,
     },
   });
 
@@ -391,17 +502,166 @@ async function applyPaid(
     data: {
       studentId: payment.studentId,
       paymentId: payment.id,
-      adminId,
-      adminName,
-      actionType: "PAID",
-      amount,
+      adminId: params.adminId,
+      adminName: params.adminName,
+      actionType: closed ? "PAID" : "PARTIAL_PAID",
+      amount: collected,
     },
   });
 
-  return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+  return { payment: updated, collected, closed };
 }
 
-type TxClient = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+/**
+ * "Tutarı Değiştir": ÖDENMEMİŞ bir dönemin toplam tutarını, dönemi "Ödendi" yapmadan günceller.
+ * - Yalnızca o dönemi etkiler; devir (`rolloverBillingCycle`) var olan satıra dokunmadığı için
+ *   girilen tutar otomatik aktarma tarafından ezilmez.
+ * - Kısmi ödemesi olan dönemde yeni tutar ödenenden düşük olamaz ("Yanlış tutar"); ödenene eşit
+ *   girilirse kalan borç 0 olur ve dönem "Ödendi"ye geçer.
+ * - Değişiklik AMOUNT_CHANGED logu ile (kim, ne zaman, eski → yeni) kaydedilir.
+ */
+export async function updatePaymentAmount(params: {
+  paymentId: string;
+  amount: number;
+  branchId: string;
+  adminId: string;
+  adminUsername?: string;
+}) {
+  const newAmount = toMoney(params.amount, "Tutar");
+
+  const existing = await prisma.payment.findUnique({ where: { id: params.paymentId }, include: { student: true } });
+  if (!existing) throw new NotFoundError("Ödeme kaydı bulunamadı");
+  if (existing.student.branchId !== params.branchId) throw new ForbiddenError("Bu ödeme farklı bir şubeye ait");
+
+  return prisma.$transaction(async (tx) => {
+    const payment = await lockPayment(tx, params.paymentId);
+    if (payment.status === "odendi") {
+      throw new ConflictError('Ödenmiş dönemin tutarı değiştirilemez. Önce "Geri Al" ile ödemeyi geri alın.');
+    }
+    if (newAmount.lt(payment.paidAmount)) {
+      throw new ValidationError(
+        `Yanlış tutar: bu dönem için ${formatMoney(payment.paidAmount)} tahsil edilmiş, toplam tutar bundan düşük olamaz.`
+      );
+    }
+
+    let updated = payment;
+    if (!newAmount.eq(payment.amount)) {
+      const closed = payment.paidAmount.gt(0) && newAmount.eq(payment.paidAmount);
+      updated = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          amount: newAmount,
+          ...(closed ? { status: "odendi" as const, paidAt: new Date(), confirmedBy: params.adminId } : {}),
+        },
+      });
+      await tx.studentPaymentLog.create({
+        data: {
+          studentId: payment.studentId,
+          paymentId: payment.id,
+          adminId: params.adminId,
+          adminName: await resolveAdminName(tx, params.adminId, params.adminUsername),
+          actionType: "AMOUNT_CHANGED",
+          amount: newAmount,
+          previousAmount: payment.amount,
+        },
+      });
+    }
+
+    const { paid, remaining } = paidAndRemaining(updated);
+    return { ...updated, paidAmount: paid, remainingAmount: remaining.toNumber(), previousAmount: payment.amount };
+  });
+}
+
+/** Bir dönemin aktif (geri alınmamış) tahsilatları — eskiden yeniye. Kısmi ödemelerin dökümü. */
+export async function listPaymentCollections(params: { paymentId: string; branchId: string }) {
+  const payment = await prisma.payment.findUnique({ where: { id: params.paymentId }, include: { student: true } });
+  if (!payment) throw new NotFoundError("Ödeme kaydı bulunamadı");
+  if (payment.student.branchId !== params.branchId) throw new ForbiddenError("Bu ödeme farklı bir şubeye ait");
+
+  const rows = await prisma.financeTransaction.findMany({
+    where: { paymentId: payment.id, isDeleted: false, type: "gelir" },
+    include: { creator: { select: { username: true } } },
+    orderBy: [{ transactionDate: "asc" }, { createdAt: "asc" }],
+  });
+
+  const { paid, remaining } = paidAndRemaining(payment);
+  return {
+    paymentId: payment.id,
+    period: `${TURKISH_MONTHS[payment.periodMonth - 1]} ${payment.periodYear}`,
+    status: payment.status,
+    amount: payment.amount,
+    paidAmount: paid,
+    remainingAmount: remaining.toNumber(),
+    items: rows.map((r) => ({
+      id: r.id,
+      amount: r.amount,
+      transactionDate: r.transactionDate,
+      description: r.description,
+      createdByName: r.creator.username,
+    })),
+  };
+}
+
+/**
+ * Tek bir tahsilatı (kısmi ödemeyi) geri alır: gelir kaydı soft-delete edilir (Net Kasa'dan düşer,
+ * denetim izi kalır), dönemin `paidAmount`'u o kadar azalır, REVERTED logu yazılır. Dönem "Ödendi"
+ * ise tekrar "Ödenmedi" olur (kalan borç yeniden doğduğu için) — bu geçiş `revertPayment`'taki gibi
+ * yalnızca bu transaction'a özel `app.allow_payment_revert` ayarıyla serbest bırakılır.
+ */
+export async function revertPaymentCollection(params: {
+  paymentId: string;
+  transactionId: string;
+  branchId: string;
+  adminId: string;
+  adminUsername?: string;
+}) {
+  const existing = await prisma.payment.findUnique({ where: { id: params.paymentId }, include: { student: true } });
+  if (!existing) throw new NotFoundError("Ödeme kaydı bulunamadı");
+  if (existing.student.branchId !== params.branchId) throw new ForbiddenError("Bu ödeme farklı bir şubeye ait");
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT set_config('app.allow_payment_revert', 'on', true)`;
+    const payment = await lockPayment(tx, params.paymentId);
+
+    // isDeleted koşullu update: eşzamanlı iki geri alma isteğinden yalnızca biri geçer.
+    const income = await tx.financeTransaction.findFirst({
+      where: { id: params.transactionId, paymentId: payment.id, isDeleted: false },
+    });
+    if (!income) throw new NotFoundError("Tahsilat kaydı bulunamadı veya zaten geri alınmış");
+    await tx.financeTransaction.update({
+      where: { id: income.id },
+      data: { isDeleted: true, deletedAt: new Date(), deletedBy: params.adminId },
+    });
+
+    const { paid } = paidAndRemaining(payment);
+    const newPaid = Prisma.Decimal.max(paid.minus(income.amount), 0);
+    const updated = await tx.payment.update({
+      where: { id: payment.id },
+      data: { paidAmount: newPaid, status: "odenmedi", paidAt: null, confirmedBy: null },
+    });
+
+    const log = await tx.studentPaymentLog.create({
+      data: {
+        studentId: payment.studentId,
+        paymentId: payment.id,
+        adminId: params.adminId,
+        adminName: await resolveAdminName(tx, params.adminId, params.adminUsername),
+        actionType: "REVERTED",
+        amount: income.amount,
+      },
+    });
+
+    return {
+      paymentId: payment.id,
+      status: updated.status,
+      amount: updated.amount,
+      paidAmount: updated.paidAmount,
+      remainingAmount: updated.amount.minus(updated.paidAmount).toNumber(),
+      revertedAmount: income.amount,
+      logId: log.id,
+    };
+  });
+}
 
 /** Token'daki kullanıcı adını tercih eder; eski token'larda yoksa DB'den okur. */
 async function resolveAdminName(tx: TxClient, userId: string, username?: string) {
@@ -411,10 +671,14 @@ async function resolveAdminName(tx: TxClient, userId: string, username?: string)
 }
 
 /**
- * "Geri Al": "Ödendi" olarak işaretlenmiş bir dönemi tekrar "Ödenmedi" yapar. Tek bir
- * transaction içinde (1) ödeme statüsünü geri çevirir, (2) bağlı aidat gelir kaydını soft-delete
- * eder (Net Kasa'dan anında düşer, kayıt denetim izi olarak kalır), (3) REVERTED log'u yazar —
- * herhangi bir adım başarısız olursa hiçbiri uygulanmaz.
+ * "Geri Al": "Ödendi" olarak işaretlenmiş bir dönemi tekrar "Ödenmedi" yapar. Yalnızca dönemin
+ * SON tahsilatı geri alınır: tek seferde ödenmiş dönemde bu ödemenin tamamıdır (ödenen 0'a iner);
+ * kısmi ödemelerle kapanmış dönemde önceki ödemeler yerinde kalır ve dönem kalan borçla "Kısmi
+ * Ödendi" görünür. Tek bir transaction içinde (1) son aktif aidat gelir kaydını soft-delete eder
+ * (Net Kasa'dan anında düşer, kayıt denetim izi olarak kalır), (2) ödeme statüsünü geri çevirip
+ * ödenen tutarı o kadar azaltır, (3) geri alınan tutarla REVERTED log'u yazar — herhangi bir adım
+ * başarısız olursa hiçbiri uygulanmaz. Daha eski bir ödemeyi geri almak için
+ * `revertPaymentCollection` kullanılır.
  *
  * `trg_prevent_payment_downgrade` trigger'ı bu geçişi normalde engeller; yalnızca bu
  * transaction'a özel `app.allow_payment_revert` ayarıyla (SET LOCAL semantiği — commit/rollback
@@ -435,15 +699,14 @@ export async function revertPayment(params: {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT set_config('app.allow_payment_revert', 'on', true)`;
 
-    // Statü koşullu update: eşzamanlı iki "Geri Al" isteğinden yalnızca biri geçer.
-    const { count } = await tx.payment.updateMany({
-      where: { id: payment.id, status: "odendi" },
-      data: { status: "odenmedi", paidAt: null, confirmedBy: null },
-    });
-    if (count === 0) throw new ConflictError("Bu dönem zaten ödenmemiş durumda");
+    // Satır kilidi: eşzamanlı iki "Geri Al" isteğinden yalnızca biri geçer.
+    const locked = await lockPayment(tx, payment.id);
+    if (locked.status !== "odendi") throw new ConflictError("Bu dönem zaten ödenmemiş durumda");
 
+    // Dönemin son tahsilatı (en yeni aktif gelir kaydı).
     const income = await tx.financeTransaction.findFirst({
       where: { paymentId: payment.id, isDeleted: false },
+      orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }],
     });
     if (income) {
       await tx.financeTransaction.update({
@@ -452,7 +715,15 @@ export async function revertPayment(params: {
       });
     }
 
-    const amount = income ? income.amount : payment.amount;
+    // Gelir kaydı olmayan eski dönemlerde (Finans modülünden önce) dönemin tamamı geri alınır.
+    const amount = income ? income.amount : locked.amount;
+    // "Ödendi" dönemde ödenen = toplam tutar; son tahsilat düşülünce önceki ödemeler kalır.
+    const newPaid = Prisma.Decimal.max(locked.amount.minus(amount), 0);
+    await tx.payment.update({
+      where: { id: payment.id },
+      data: { status: "odenmedi", paidAt: null, confirmedBy: null, paidAmount: newPaid },
+    });
+
     const log = await tx.studentPaymentLog.create({
       data: {
         studentId: payment.studentId,
@@ -464,7 +735,14 @@ export async function revertPayment(params: {
       },
     });
 
-    return { paymentId: payment.id, status: "odenmedi" as const, revertedAmount: amount, logId: log.id };
+    return {
+      paymentId: payment.id,
+      status: "odenmedi" as const,
+      revertedAmount: amount,
+      paidAmount: newPaid,
+      remainingAmount: locked.amount.minus(newPaid).toNumber(),
+      logId: log.id,
+    };
   });
 }
 
@@ -473,7 +751,7 @@ export async function listPaymentLogs(params: {
   page: number;
   pageSize: number;
   search?: string;
-  actionType?: "PAID" | "REVERTED";
+  actionType?: "PAID" | "REVERTED" | "PARTIAL_PAID" | "AMOUNT_CHANGED";
 }) {
   const where = {
     actionType: params.actionType,
@@ -506,6 +784,8 @@ export async function listPaymentLogs(params: {
       period: r.payment ? `${r.payment.periodMonth}/${r.payment.periodYear}` : null,
       actionType: r.actionType,
       amount: r.amount,
+      // Yalnızca AMOUNT_CHANGED için dolu: eski toplam tutar (`amount` = yeni tutar).
+      previousAmount: r.previousAmount,
       adminName: r.adminName,
       createdAt: r.createdAt,
     })),

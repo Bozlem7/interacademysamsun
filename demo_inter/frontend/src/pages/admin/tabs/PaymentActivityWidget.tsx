@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { apiClient } from "../../../lib/apiClient";
 import { Modal } from "../../../components/common/Modal";
 
-export type PaymentLogAction = "PAID" | "REVERTED";
+export type PaymentLogAction = "PAID" | "REVERTED" | "PARTIAL_PAID" | "AMOUNT_CHANGED";
 
 export interface PaymentLogItem {
   id: string;
@@ -11,6 +11,8 @@ export interface PaymentLogItem {
   period: string | null;
   actionType: PaymentLogAction;
   amount: string;
+  /** Yalnızca AMOUNT_CHANGED için dolu: eski toplam tutar (`amount` = yeni tutar). */
+  previousAmount?: string | null;
   adminName: string;
   createdAt: string;
 }
@@ -22,8 +24,42 @@ interface PaymentLogPage {
   pageSize: number;
 }
 
-const ACTION_LABEL: Record<PaymentLogAction, string> = { PAID: "Ödendi", REVERTED: "Geri Alındı" };
+const ACTION_LABEL: Record<PaymentLogAction, string> = {
+  PAID: "Ödendi",
+  REVERTED: "Geri Alındı",
+  PARTIAL_PAID: "Kısmi Ödeme",
+  AMOUNT_CHANGED: "Tutar Değişti",
+};
+const ACTION_STYLE: Record<PaymentLogAction, { dot: string; text: string; badge: string }> = {
+  PAID: {
+    dot: "bg-emerald-500",
+    text: "text-emerald-600 dark:text-emerald-400",
+    badge: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
+  },
+  REVERTED: {
+    dot: "bg-orange-500",
+    text: "text-orange-600 dark:text-orange-400",
+    badge: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
+  },
+  PARTIAL_PAID: {
+    dot: "bg-amber-500",
+    text: "text-amber-600 dark:text-amber-400",
+    badge: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+  },
+  AMOUNT_CHANGED: {
+    dot: "bg-sky-500",
+    text: "text-sky-600 dark:text-sky-400",
+    badge: "bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400",
+  },
+};
 const HISTORY_PAGE_SIZE = 20;
+
+/** Tutar değişikliğinde "eski → yeni", diğer hareketlerde işlem tutarı. */
+function logAmountText(log: PaymentLogItem) {
+  return log.actionType === "AMOUNT_CHANGED" && log.previousAmount != null
+    ? `${formatTL(log.previousAmount)} → ${formatTL(log.amount)}`
+    : formatTL(log.amount);
+}
 
 export function formatTL(amount: string | number) {
   return `${Number(amount).toLocaleString("tr-TR", { maximumFractionDigits: 2 })} TL`;
@@ -42,20 +78,14 @@ function ActionDot({ action }: { action: PaymentLogAction }) {
   return (
     <span
       aria-hidden
-      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${action === "PAID" ? "bg-emerald-500" : "bg-orange-500"}`}
+      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${ACTION_STYLE[action].dot}`}
     />
   );
 }
 
 function ActionBadge({ action }: { action: PaymentLogAction }) {
   return (
-    <span
-      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-        action === "PAID"
-          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
-          : "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400"
-      }`}
-    >
+    <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${ACTION_STYLE[action].badge}`}>
       {ACTION_LABEL[action]}
     </span>
   );
@@ -97,8 +127,8 @@ export function PaymentActivityWidget({ refreshKey }: { refreshKey: number }) {
               <span className="font-bold text-slate-700 dark:text-slate-200">{log.studentName}</span>
               <span className="text-slate-500 dark:text-slate-400">
                 {" "}
-                – {formatTL(log.amount)}{" "}
-                <span className={log.actionType === "PAID" ? "text-emerald-600 dark:text-emerald-400" : "text-orange-600 dark:text-orange-400"}>
+                – {logAmountText(log)}{" "}
+                <span className={ACTION_STYLE[log.actionType].text}>
                   {ACTION_LABEL[log.actionType]}
                 </span>
               </span>
@@ -169,6 +199,8 @@ function PaymentHistoryModal({ open, onClose, refreshKey }: { open: boolean; onC
           <option value="">Tüm işlemler</option>
           <option value="PAID">Ödendi</option>
           <option value="REVERTED">Geri Alındı</option>
+          <option value="PARTIAL_PAID">Kısmi Ödeme</option>
+          <option value="AMOUNT_CHANGED">Tutar Değişti</option>
         </select>
       </div>
 
@@ -178,7 +210,7 @@ function PaymentHistoryModal({ open, onClose, refreshKey }: { open: boolean; onC
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold text-slate-800 dark:text-slate-100">{log.studentName}</span>
               <ActionBadge action={log.actionType} />
-              <span className="ml-auto text-sm font-extrabold text-slate-700 dark:text-slate-200">{formatTL(log.amount)}</span>
+              <span className="ml-auto text-sm font-extrabold text-slate-700 dark:text-slate-200">{logAmountText(log)}</span>
             </div>
             <div className="mt-0.5 text-xs text-slate-400">
               {formatDateTime(log.createdAt, true)} · {log.adminName}
