@@ -26,6 +26,7 @@ export const DIAGNOSTIC_STEP_LABEL: Record<string, string> = {
   socket_olusturuldu: "Bağlantı soketi oluşturuldu",
   websocket_baglaniyor: "Sunucuya bağlanıyor",
   qr_uretildi: "QR kod üretildi",
+  qr_durduruldu: "QR üretimi durduruldu",
   baglandi: "Bağlandı",
   baglanti_koptu: "Bağlantı koptu",
   baslatma_hatasi: "Başlatma hatası",

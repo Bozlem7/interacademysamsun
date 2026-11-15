@@ -43,4 +43,4 @@ sudo -u postgres dropdb restore_test
 
 - Günlük yedek, en kötü durumda son yedekten bu yana geçen ~24 saatlik veriyi kaybettirir.
 - Yedekler aynı sunucuda durur; sunucu/disk kaybolursa yedekler de gider. Düzenli olarak sunucu dışına kopyalanmalı (ör. `scp root@SUNUCU:/var/backups/postgres/*.sql.gz .`).
-- Yalnızca veritabanını kapsar; yüklenen dosyalar (`backend/uploads/`, kayıt PDF'leri `backend/storage/`) ve WhatsApp oturumu (`backend/tokens/`) bu yedekte yoktur.
+- Yalnızca veritabanını kapsar; yüklenen dosyalar (`backend/uploads/`, kayıt PDF'leri `backend/storage/`) , WhatsApp oturumu (`backend/storage/baileys-auth/`) ve gönderilen mesaj defteri (`backend/storage/whatsapp-sent/`) bu yedekte yoktur. WhatsApp oturumu kaybolursa panelden yeniden QR okutmak yeterlidir.

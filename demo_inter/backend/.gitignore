@@ -8,4 +8,6 @@ coverage
 tokens/
 # Baileys oturum/anahtar dosyalari (Signal protokolu, useMultiFileAuthState)
 storage/baileys-auth/
+# Gonderilen mesajlarin kalici defteri (veli adlari icerir, 7 gun sonra kendiliginden silinir)
+storage/whatsapp-sent/
 *.log

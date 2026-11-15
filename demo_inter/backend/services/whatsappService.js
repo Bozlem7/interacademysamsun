@@ -37,8 +37,17 @@ const SEND_TIMEOUT_MS = 8000;
 // kalmis WebSocket) — client.sendMessage() boyle bir durumda sonsuza kadar askida kalabilir.
 // Bu yuzden sabit bir ust sinir koyup, suresi dolarsa net bir hata ile kullaniciya donuyoruz.
 function sendWithTimeout(client, jid, messageText) {
+  const sendPromise = client.sendMessage(jid, { text: messageText });
+  // Deftere yazma, gonderimin KENDISINE baglanir (yarisin sonucuna degil): gonderim 8 saniyeyi
+  // asip asagidaki zaman asimi kazansa bile mesaj arkada teslim edilebilir. O durumda da
+  // deftere girmeli ki alici/telefon "tekrar gonder" isterse (Mesaj bekleniyor) karsilanabilsin.
+  sendPromise
+    .then((result) => whatsappClientModule.rememberSentMessage?.(result))
+    .catch(() => {
+      // Gonderim hatasi asagidaki yaris uzerinden cagirana zaten bildiriliyor.
+    });
   return Promise.race([
-    client.sendMessage(jid, { text: messageText }),
+    sendPromise,
     new Promise((_, reject) =>
       setTimeout(() => reject(new Error("WhatsApp bağlantınız iyi değil veya yanıt vermiyor.")), SEND_TIMEOUT_MS)
     ),
@@ -70,12 +79,6 @@ async function sendTextMessage(toPhone, messageText) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const result = await sendWithTimeout(client, jid, messageText);
-      // Alici/telefon "tekrar gonder" isterse (Mesaj bekleniyor) Baileys icerigi buradan alir.
-      try {
-        whatsappClientModule.rememberSentMessage?.(result);
-      } catch (cacheErr) {
-        console.error("[whatsapp] Gonderilen mesaj onbellege alinamadi (yok sayildi):", cacheErr.message);
-      }
       console.log(`[whatsapp] Mesaj basariyla gonderildi -> ${jid}`);
       return { success: true, result };
     } catch (error) {
