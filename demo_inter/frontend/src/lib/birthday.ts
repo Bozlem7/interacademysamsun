@@ -20,7 +20,12 @@ export function daysUntilBirthday(dob?: string | null, now: Date = new Date()): 
   return Math.round((next - today) / MS_PER_DAY);
 }
 
-/** Doğum gününe TAM 2 gün kalmışsa true (1 gün, bugün, 3+ gün veya geçmiş için false). */
-export function isBirthdayInTwoDays(dob?: string | null, now: Date = new Date()): boolean {
-  return daysUntilBirthday(dob, now) === 2;
+/**
+ * Doğum gününe kalan gün sayısını 2, 1 veya 0 (bugün) olduğunda döner; 3+ gün kalmışsa
+ * ya da tarih geçersizse null. Doğum günü geçtiyse bir sonraki yılın doğum gününe kalan gün
+ * 3'ten büyük olacağından null döner.
+ */
+export function upcomingBirthdayDays(dob?: string | null, now: Date = new Date()): 0 | 1 | 2 | null {
+  const days = daysUntilBirthday(dob, now);
+  return days === 0 || days === 1 || days === 2 ? days : null;
 }
