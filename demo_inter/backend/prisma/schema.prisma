@@ -197,6 +197,8 @@ model Student {
   suspendedAt      DateTime? @map("suspended_at")
   /// Askıya alan yöneticinin kullanıcı adının kopyası — kullanıcı sonradan silinse bile okunabilir kalır.
   suspendedBy      String?  @map("suspended_by")
+  /// Otomatik doğum günü WhatsApp mesajının en son gönderildiği yıl (idempotency): aynı yıl içinde ikinci kez gitmez.
+  lastBirthdayMessageYear Int? @map("last_birthday_message_year")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 

@@ -36,7 +36,17 @@ interface StudentDetail {
   notifyGuardian: boolean;
   paymentDueDay: 15 | 30;
   registrationPdfUrl: string | null;
+  createdAt: string;
   group: { id: string; name: string } | null;
+}
+
+/** "14 Eylül 2026, 15:42" — Türkiye saatiyle; geçersiz/eksik tarihte boş string. */
+function formatFirstRegistration(iso?: string | null): string {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const date = d.toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Istanbul" });
+  const time = d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Europe/Istanbul" });
+  return `${date}, ${time}`;
 }
 
 type EditableForm = {
@@ -375,7 +385,8 @@ export function StudentDetailModal({
                 <span className="ml-2 text-xs text-slate-400">{calcAge(detail.dob)} yaş</span>
               </div>
             </div>
-            <div className="flex shrink-0 gap-2">
+            <div className="flex shrink-0 flex-col items-end gap-2">
+            <div className="flex gap-2">
               <button
                 onClick={() => setAttendanceReportOpen((v) => !v)}
                 className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-surface2 dark:text-slate-200 dark:hover:bg-surface"
@@ -401,6 +412,12 @@ export function StudentDetailModal({
               <button onClick={onClose} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600 dark:bg-surface2 dark:text-slate-300">
                 ✕
               </button>
+            </div>
+            {formatFirstRegistration(detail.createdAt) && (
+              <div className="mt-1.5 text-right text-xs text-slate-400">
+                🗓️ İlk Kayıt: {formatFirstRegistration(detail.createdAt)}
+              </div>
+            )}
             </div>
           </div>
 

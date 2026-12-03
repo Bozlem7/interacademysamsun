@@ -10,6 +10,7 @@ import { corsOriginHandler } from "./common/security/corsOrigin";
 // (src/ TypeScript derlemesinin dışında), bu yüzden require() ile yükleniyor.
 const { initWhatsApp } = require("../services/whatsappClient");
 const { startPaymentReminderCron } = require("../jobs/paymentReminderCron");
+const { startBirthdayMessageCron } = require("../jobs/birthdayMessageCron");
 
 const app = createApp();
 const httpServer = http.createServer(app);
@@ -26,6 +27,10 @@ httpServer.listen(env.port, () => {
   // WPPConnect oturumunu başlat (kalıcı oturum varsa QR sormadan bağlanır) ve bağlı client
   // hazır olunca wppconnect tabanlı aidat hatırlatma cron'unu (vade tarihi + 2 gün, her gün 12:00) devreye al.
   initWhatsApp()
-    .then(() => startPaymentReminderCron())
+    .then(() => {
+      startPaymentReminderCron();
+      // Doğum günü mesajı (her gün 10:00, Europe/Istanbul)
+      startBirthdayMessageCron();
+    })
     .catch((err: unknown) => console.error("[whatsapp] Baslatilamadi:", err));
 });
