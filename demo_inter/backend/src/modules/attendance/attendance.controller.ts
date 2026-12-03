@@ -91,6 +91,8 @@ attendanceRouter.get("/", requireRole("yonetici", "egitmen"), async (req, res) =
     students.map((s) => ({
       studentId: s.id,
       fullName: stripSeedTag(s.fullName),
+      dob: s.dob,
+      gender: s.gender,
       group: s.group?.name,
       branch: isGlobalStaff ? s.branch.name : undefined,
       status: byStudent.get(s.id)?.status ?? null,

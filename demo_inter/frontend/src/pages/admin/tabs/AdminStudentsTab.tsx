@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { apiClient } from "../../../lib/apiClient";
 import { StudentFormModal } from "../../../components/forms/StudentFormModal";
 import { ConfirmDialog } from "../../../components/common/Modal";
+import { BirthdayBadge } from "../../../components/common/BirthdayBadge";
 import { GroupWizardModal } from "./GroupWizardModal";
 import { StudentDetailModal } from "./StudentDetailModal";
 import { calcAge, formatPhone } from "../../../lib/format";
@@ -13,6 +14,7 @@ interface StudentRow {
   fullName: string;
   tcNoMasked: string;
   dob: string;
+  gender?: "erkek" | "kiz" | null;
   group?: { id: string; name: string } | null;
   motherPhone?: string | null;
   fatherPhone?: string | null;
@@ -269,7 +271,10 @@ export function AdminStudentsTab() {
             >
               <div className="text-xs font-bold text-slate-400">{index + 1}</div>
               <div className="font-mono text-xs text-slate-400">{s.tcNoMasked}</div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white">{s.fullName}</div>
+              <div className="flex items-center gap-2">
+                <BirthdayBadge dob={s.dob} gender={s.gender} />
+                <span className="min-w-0 text-sm font-bold text-slate-900 dark:text-white">{s.fullName}</span>
+              </div>
               <div className="text-sm text-slate-600 dark:text-slate-300">{calcAge(s.dob)}</div>
               <div>
                 {s.group ? (

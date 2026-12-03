@@ -3,11 +3,14 @@ import { sortByFullNameTr } from "../../lib/turkishSort";
 import { apiClient } from "../../lib/apiClient";
 import { useAuthStore } from "../../features/auth/authStore";
 import { SPECIALTY_THEME } from "../../lib/specialtyColors";
+import { BirthdayBadge } from "../../components/common/BirthdayBadge";
 
 interface RosterEntry {
   studentId: string;
   fullName: string;
   group: string;
+  dob?: string | null;
+  gender?: "erkek" | "kiz" | null;
   status: "var" | "yok" | null;
 }
 interface Group {
@@ -217,7 +220,10 @@ export function StaffPanelPage() {
             {!groupId && <div className={`p-4 text-sm ${theme.infoBox}`}>Yoklama listesini görmek için önce bir sınıf seçin.</div>}
             {filteredRoster.map((s) => (
               <div key={s.studentId} className="flex items-center gap-4 border-b border-slate-100 px-5 py-3.5 last:border-0 dark:border-slate-800">
-                <div className="flex-1 text-sm font-bold text-slate-800 dark:text-slate-100">{s.fullName}</div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-bold text-slate-800 dark:text-slate-100">
+                  <span>{s.fullName}</span>
+                  <BirthdayBadge dob={s.dob} gender={s.gender} />
+                </div>
                 <button
                   onClick={() => mark(s.studentId, "var")}
                   className={`rounded-lg px-3 py-2 text-xs font-bold ${s.status === "var" ? "bg-green-600 text-white" : "bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-400"}`}
