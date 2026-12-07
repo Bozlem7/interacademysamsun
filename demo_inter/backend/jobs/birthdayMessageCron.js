@@ -9,9 +9,30 @@ function stripSeedTag(fullName) {
   return fullName.replace(/\s*\[seed\]\s*$/i, "").trim();
 }
 
-// Şablon birebir kullanılır; yalnızca {OgrenciAdi} yerine öğrencinin adı konur.
-function buildBirthdayMessage(studentName) {
-  return `Doğum günün kutlu olsun ${studentName}! 🎂⚽ Sahadaki enerjin ve azmin yeni yaşında da hep seninle olsun. Nice mutlu yaşlara! 🎉 — Inter Academy Türkiye Samsun Ailesi`;
+// Alıcı etiketi (getNotifyRecipients) -> o kişinin ad soyadının tutulduğu öğrenci alanı.
+const RECIPIENT_NAME_FIELD = {
+  Anne: "motherName",
+  Baba: "fatherName",
+  "Vasi/Yakın": "emergencyName",
+};
+
+const VOWELS = "aıoueiöü";
+
+// Türkçe tamlayan eki ('nın/'nin/'nun/'nün, ünsüzle bitince 'ın/'in/'un/'ün), son ünlüye göre
+// büyük/küçük ünlü uyumuyla seçilir: "Kaya'nın", "Ali'nin", "Ergül'ün", "Akdeniz'in".
+function genitiveSuffix(name) {
+  const lower = name.toLocaleLowerCase("tr-TR");
+  const lastVowel = [...lower].reverse().find((ch) => VOWELS.includes(ch));
+  if (!lastVowel) return "'in";
+  const endsWithVowel = VOWELS.includes(lower[lower.length - 1]);
+  const harmony = { a: "ı", ı: "ı", e: "i", i: "i", o: "u", u: "u", ö: "ü", ü: "ü" }[lastVowel];
+  return `'${endsWithVowel ? "n" : ""}${harmony}n`;
+}
+
+// Veli adı boşsa selamlama genel kalır ("Merhaba Sayın Velimiz,").
+function buildBirthdayMessage(guardianName, studentName) {
+  const greetingName = (guardianName || "").trim() || "Sayın Velimiz";
+  return `Merhaba ${greetingName}, bugün sporcumuz ${studentName}${genitiveSuffix(studentName)} doğum günü! 🎂⚽ Inter Academy Türkiye Samsun ailesi olarak evladınızın yeni yaşını en içten dileklerimizle kutluyor; sağlıklı, mutlu ve başarılarla dolu bir yıl diliyoruz. 🎉`;
 }
 
 function sleep(ms) {
@@ -109,9 +130,10 @@ async function checkBirthdaysAndNotify(referenceDate = new Date()) {
 
     await sleep(randomJitterMs());
 
-    const message = buildBirthdayMessage(name);
     let anySent = false;
-    for (const { phone } of validRecipients) {
+    for (const { label, phone } of validRecipients) {
+      // Mesaj alıcıya göre kişiselleştirilir: "Merhaba {veli ad soyad}, ..."
+      const message = buildBirthdayMessage(student[RECIPIENT_NAME_FIELD[label]], name);
       try {
         const result = await sendTextMessage(phone, message);
         if (result.success) anySent = true;
@@ -164,6 +186,7 @@ module.exports = {
   startBirthdayMessageCron,
   checkBirthdaysAndNotify,
   buildBirthdayMessage,
+  genitiveSuffix,
   getIstanbulToday,
   getBirthdayMonthDays,
 };
